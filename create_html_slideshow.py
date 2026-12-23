@@ -13,6 +13,8 @@ import sys
 
 from PIL import Image, ImageColor, ImageOps, UnidentifiedImageError
 
+import music_library
+
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff", ".webp"}
 MUSIC_EXTENSIONS = {".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"}
 TRANSITIONS = ("crossfade", "fade", "none")
@@ -42,6 +44,20 @@ def existing_dir(text):
     if not os.path.isdir(path):
         raise argparse.ArgumentTypeError(f"'{path}' is not a folder")
     return path
+
+
+def music_source(text):
+    """A music folder, or a library CSV made by music_library.py."""
+    path = text.strip().strip('"')
+    if os.path.isdir(path):
+        return path
+    if os.path.isfile(path) and path.lower().endswith(".csv"):
+        return path
+    raise argparse.ArgumentTypeError(f"'{path}' is not a folder or a .csv music library")
+
+
+def is_library(music):
+    return bool(music) and os.path.isfile(music)
 
 
 def positive_float(text):
@@ -139,10 +155,11 @@ def fill_in_options(args, interactive):
     def missing(name):
         return getattr(args, name) is None
 
-    def fill(name, question, convert=None, yes_no=False, show_default=None):
+    def fill(name, question, convert=None, yes_no=False, show_default=None, default=None):
         if not missing(name):
             return
-        default = DEFAULTS[name]
+        if default is None:
+            default = DEFAULTS[name]
         if not interactive:
             setattr(args, name, default)
         elif yes_no:
@@ -157,23 +174,30 @@ def fill_in_options(args, interactive):
 
     if missing("music"):
         if interactive:
-            args.music = ask("Folder of music (leave blank for none)", convert=existing_dir) or ""
+            args.music = ask("Music folder, or music library .csv (leave blank for none)",
+                             convert=music_source) or ""
         else:
             args.music = ""
+    library = is_library(args.music)
 
     fill("output", "Output folder", str)
     if missing("title"):
         default_title = os.path.basename(os.path.normpath(args.images)) or "Slideshow"
         args.title = ask("Slideshow title", default_title) if interactive else default_title
 
-    if args.music:
-        fill("fit_to_music", "Fit the photos to the length of the music?", yes_no=True)
-    elif missing("fit_to_music"):
-        args.fit_to_music = False
-
-    if args.fit_to_music and missing("seconds"):
-        args.seconds = DEFAULTS["seconds"]  # only a fallback if the music lengths can't be read
-    fill("seconds", "Seconds per photo", positive_float)
+    if library:
+        # Songs are chosen to match photos x seconds, so ask for the seconds first
+        fill("seconds", "Seconds per photo (songs are picked to match)", positive_float)
+        fill("fit_to_music", "Then adjust the photo timing so it ends exactly with the music?",
+             yes_no=True, default=True)
+    else:
+        if args.music:
+            fill("fit_to_music", "Fit the photos to the length of the music?", yes_no=True)
+        elif missing("fit_to_music"):
+            args.fit_to_music = False
+        if args.fit_to_music and missing("seconds"):
+            args.seconds = DEFAULTS["seconds"]  # only a fallback if the music lengths can't be read
+        fill("seconds", "Seconds per photo", positive_float)
 
     fill("transition", f"Transition ({' / '.join(TRANSITIONS)})", transition_name)
     if args.transition == "none" and missing("transition_seconds"):
@@ -244,15 +268,41 @@ def check_output_folder(args):
                 )
 
 
+def choose_songs(songs, photo_count, seconds, interactive):
+    """Pick songs from the library that last about photo_count x seconds."""
+    target = photo_count * seconds
+    print()
+    print(f"Picking music for {photo_count} photos x {seconds:g} seconds = "
+          f"{music_library.format_length(target)}")
+    while True:
+        chosen, total = music_library.pick_songs(songs, target)
+        music_library.print_playlist(chosen, total, target)
+        if total < target - 1:
+            print("  The whole library is shorter than the slideshow, so all of it is used.")
+        if not interactive or len(chosen) == len(songs):
+            break
+        if ask_yes_no("Use these songs? (n picks a different set)", True):
+            break
+        print()
+    print()
+    return [song["path"] for song in chosen]
+
+
 def build(args):
     check_output_folder(args)
 
     photos = list_files(args.images, IMAGE_EXTENSIONS)
-    tracks = list_files(args.music, MUSIC_EXTENSIONS) if args.music else []
     if not photos:
         raise SystemExit(f"Error: no photos found in {args.images}")
-    if args.music and not tracks:
-        print(f"Warning: no music files found in {args.music}; the slideshow will be silent.")
+    library = is_library(args.music)
+    if library:
+        songs = music_library.load_library(args.music)
+        if not songs:
+            print(f"Warning: no usable songs in {args.music}; the slideshow will be silent.")
+    else:
+        tracks = list_files(args.music, MUSIC_EXTENSIONS) if args.music else []
+        if args.music and not tracks:
+            print(f"Warning: no music files found in {args.music}; the slideshow will be silent.")
 
     images_dir = os.path.join(args.output, "images")
     music_dir = os.path.join(args.output, "music")
@@ -276,6 +326,9 @@ def build(args):
 
     if not image_urls:
         raise SystemExit("Error: none of the photos could be read.")
+
+    if library:
+        tracks = choose_songs(songs, len(image_urls), args.seconds, args.interactive) if songs else []
 
     music_urls = []
     for i, src in enumerate(tracks, 1):
@@ -316,12 +369,15 @@ def build(args):
 
 
 def main(argv=None, interactive=None):
+    music_library.safe_console()
     parser = argparse.ArgumentParser(
         description="Build an HTML slideshow with music from a folder of photos. "
                     "Anything you leave out is asked for; use -y to accept the defaults instead.")
     parser.add_argument("--images", type=existing_dir, help="Folder of photos")
     music = parser.add_mutually_exclusive_group()
-    music.add_argument("--music", type=existing_dir, help="Folder of music files (MP3 and others)")
+    music.add_argument("--music", type=music_source,
+                       help="Folder of music files, or a music library .csv from music_library.py "
+                            "(songs are then picked to fit the slideshow)")
     music.add_argument("--no-music", dest="music", action="store_const", const="",
                        help="Make a silent slideshow")
     parser.add_argument("--output", help=f"Output folder (default: {DEFAULTS['output']})")
@@ -350,6 +406,7 @@ def main(argv=None, interactive=None):
 
     if interactive is None:
         interactive = not args.yes and sys.stdin.isatty()
+    args.interactive = interactive
     try:
         fill_in_options(args, interactive)
     except (KeyboardInterrupt, EOFError):

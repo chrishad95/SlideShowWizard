@@ -1,8 +1,9 @@
 # SlideShowWizard
 
-Turn a folder of photos into a slideshow. There are two tools:
+Turn a folder of photos into a slideshow. There are three tools:
 
 - **[`create_html_slideshow.py`](#html-slideshow-with-music)** makes a slideshow web page with music that plays in any browser.
+- **[`music_library.py`](#music-library-and-playlists)** catalogues your music and picks songs that add up to the length of a slideshow.
 - **[`create_slideshow.py`](#video-slideshow-avisynth)** makes an AviSynth script that you encode into a video file.
 
 ## HTML slideshow with music
@@ -21,7 +22,7 @@ python create_html_slideshow.py
 
 ```
 Folder of photos: C:\Photos\Holiday
-Folder of music (leave blank for none): C:\Music\Holiday
+Music folder, or music library .csv (leave blank for none): C:\Music\Holiday
 Output folder [./slideshow]:
 Slideshow title [Holiday]:
 Fit the photos to the length of the music? [y/N]:
@@ -40,7 +41,7 @@ python create_html_slideshow.py --images "C:\Photos\Holiday" --music "C:\Music\H
 | Option | Default | What it does |
 |---|---|---|
 | `--images` | *(asked)* | Folder of photos. Subfolders are not included. |
-| `--music` / `--no-music` | *(asked)* | Folder of music files, or no music. |
+| `--music` / `--no-music` | *(asked)* | Folder of music files, a [music library](#music-library-and-playlists) `.csv` to pick songs from, or no music. |
 | `--output` | `./slideshow` | Folder the slideshow is written to. |
 | `--title` | photos folder name | Title on the start screen and browser tab. |
 | `--seconds` | `5` | Seconds each photo is shown. |
@@ -83,6 +84,58 @@ The on-screen buttons do the same things. The buttons and the mouse pointer hide
 - Files that aren't photos or music are ignored, and photos that can't be read are skipped with a message.
 - The script won't write into a folder whose `index.html` it didn't create, so it can't overwrite another website.
 - Running it again into the same folder replaces the photos and music it made before. Any other files you put there are left alone.
+
+## Music library and playlists
+
+`music_library.py` scans your music collection once and saves each song's length and tags in a CSV file. You can then have songs picked automatically to fill the right amount of time for a slideshow.
+
+It needs [mutagen](https://pypi.org/project/mutagen/) to read the music files (`pip install mutagen`).
+
+### 1. Scan your music
+
+```
+python music_library.py scan "C:\Music"
+```
+
+This reads every music file in the folder and its subfolders and writes `music_library.csv` into the music folder. Use `--output` to save it somewhere else. Each row holds the file's path and name, its title, artist and album, and its length in seconds and as `m:ss`. The file opens in Excel, so you can sort it, or delete songs you never want picked.
+
+Run the scan again whenever you add or remove music. Songs whose files have since been moved or deleted are left out of playlists, with a note.
+
+### 2. Use it in a slideshow
+
+Give the CSV instead of a music folder:
+
+```
+python create_html_slideshow.py --images "C:\Photos\Holiday" --music "C:\Music\music_library.csv"
+```
+
+The script counts the photos, multiplies by the seconds per photo, and picks a random set of different songs that adds up as close as possible to that length:
+
+```
+Picking music for 200 photos x 5 seconds = 16:40
+  1.    3:09  Artist B - Song 15
+  2.    2:23  Artist A - Song 3
+  3.    4:50  Artist B - Song 12
+  4.    4:08  Artist B - Song 9
+  5.    2:09  Artist B - Song 11
+5 songs, 16:39 in all (target 16:40, spot on)
+Use these songs? (n picks a different set) [Y/n]:
+```
+
+Answer `n` to get a different selection. Only the chosen songs are copied into the slideshow.
+
+With a music library, fit-to-music is on by default. The songs are picked to be close to the target, and fit-to-music then adjusts each photo's time slightly so the slideshow ends exactly with the last song. If your whole library is shorter than the slideshow, every song is used.
+
+### Picking a playlist on its own
+
+You can also pick songs without making a slideshow, for a target length or for a folder of photos:
+
+```
+python music_library.py playlist --library "C:\Music\music_library.csv" --length 16:40
+python music_library.py playlist --library "C:\Music\music_library.csv" --photos "C:\Photos\Holiday" --seconds 5
+```
+
+Add `--m3u playlist.m3u` to save the list as a playlist file that music players such as VLC can open.
 
 ## Video slideshow (AviSynth)
 
